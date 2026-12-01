@@ -31,8 +31,8 @@ func ColumnsByTable(sdb Sdb, table string) (res []string, err error) {
 
 	rows, queryErr := sdb.db.Query(context.Background(), query)
 	if queryErr != nil {
-		return nil, queryErr
+		return nil, sdb.handleDatabaseError(queryErr)
 	}
-	err = Scan(rows, &res)
+	err = sdb.handleScanError(Scan(rows, &res))
 	return
 }

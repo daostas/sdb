@@ -32,13 +32,14 @@ type dbConn interface {
 }
 
 type Sdb struct {
-	db        dbConn
-	pool      *pgxpool.Pool
-	tx        pgx.Tx
-	txErr     error
-	logger    slogger.Logger
-	log       bool
-	logInFile bool
+	db              dbConn
+	pool            *pgxpool.Pool
+	tx              pgx.Tx
+	txErr           error
+	logger          slogger.Logger
+	log             bool
+	logInFile       bool
+	returnFullError bool
 }
 
 type Config struct {
@@ -55,9 +56,18 @@ type Config struct {
 	MaxIdleLifeTime        int    `yaml:"max_idle_life_time" json:"max_idle_life_time"`
 	Log                    bool   `yaml:"log" json:"log"`
 	LogInFile              bool   `yaml:"log_in_file" json:"log_in_file"`
+	// ReturnFullError returns database errors without replacing their messages.
+	ReturnFullError bool `yaml:"return_full_error" json:"return_full_error"`
 }
 
 func Connect(config Config, logger slogger.Logger, loggerPrefix string) (Sdb, error) {
+	logger.AddToPrefix(loggerPrefix)
+	sdb := Sdb{
+		logger:          logger,
+		log:             config.Log,
+		logInFile:       config.LogInFile,
+		returnFullError: config.ReturnFullError,
+	}
 	dsnURL := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(config.Username, config.Password),
@@ -95,22 +105,17 @@ func Connect(config Config, logger slogger.Logger, loggerPrefix string) (Sdb, er
 	// connections just to emulate MaxIdleConnections.
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
 	if err != nil {
-		return Sdb{}, fmt.Errorf("sdb: connect to PostgreSQL: %w", err)
+		return Sdb{}, sdb.handleDatabaseError(err)
 	}
 
 	if err := pool.Ping(context.Background()); err != nil {
 		pool.Close()
-		return Sdb{}, fmt.Errorf("sdb: ping PostgreSQL: %w", err)
+		return Sdb{}, sdb.handleDatabaseError(err)
 	}
 
-	logger.AddToPrefix(loggerPrefix)
-	return Sdb{
-		db:        pool,
-		pool:      pool,
-		logger:    logger,
-		log:       config.Log,
-		logInFile: config.LogInFile,
-	}, nil
+	sdb.db = pool
+	sdb.pool = pool
+	return sdb, nil
 }
 
 func (sdb *Sdb) Close() error {
@@ -169,7 +174,7 @@ func (sdb Sdb) BeginContext(ctx context.Context) (Sdb, error) {
 		Begin(context.Context) (pgx.Tx, error)
 	}).Begin(ctx)
 	if err != nil {
-		return sdb, fmt.Errorf("sdb: begin transaction: %w", err)
+		return sdb, sdb.handleDatabaseError(err)
 	}
 	sdb.db = tx
 	sdb.tx = tx
@@ -182,7 +187,7 @@ func (sdb Sdb) Rollback() Sdb {
 		return sdb
 	}
 	if err := sdb.tx.Rollback(context.Background()); err != nil {
-		sdb.txErr = fmt.Errorf("sdb: rollback transaction: %w", err)
+		sdb.txErr = sdb.handleDatabaseError(err)
 	}
 	sdb.tx = nil
 	if sdb.pool != nil {
@@ -197,7 +202,7 @@ func (sdb Sdb) Commit() Sdb {
 		return sdb
 	}
 	if err := sdb.tx.Commit(context.Background()); err != nil {
-		sdb.txErr = fmt.Errorf("sdb: commit transaction: %w", err)
+		sdb.txErr = sdb.handleDatabaseError(err)
 	}
 	sdb.tx = nil
 	if sdb.pool != nil {
@@ -236,8 +241,8 @@ func CallRoutine(sdb Sdb, funcName string, args ...any) (m map[string]interface{
 	}
 	rows, err := sdb.db.Query(context.Background(), query)
 	if err != nil {
-		return nil, err
+		return nil, sdb.handleDatabaseError(err)
 	}
-	err = Scan(rows, &m)
+	err = sdb.handleScanError(Scan(rows, &m))
 	return
 }

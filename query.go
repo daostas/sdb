@@ -319,6 +319,7 @@ func (q *query[Out]) exec() (out Out, err error) {
 	switch q.queryType {
 	case create, update, deleteType, upsert:
 		_, err = q.db.db.Exec(ctx, query)
+		err = q.db.handleDatabaseError(err)
 	default:
 		var rows pgx.Rows
 		rows, err = q.db.db.Query(ctx, query)
@@ -328,16 +329,12 @@ func (q *query[Out]) exec() (out Out, err error) {
 			} else {
 				err = Scan(rows, &out)
 			}
+			err = q.db.handleScanError(err)
+		} else {
+			err = q.db.handleDatabaseError(err)
 		}
 	}
 
-	if err != nil && q.db.log {
-		if q.db.logInFile {
-			q.db.logger.ErrorFl(err)
-		} else {
-			q.db.logger.Err(err)
-		}
-	}
 	return
 }
 

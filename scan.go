@@ -61,7 +61,7 @@ func Scan(rows scanRows, dest any) error {
 			}
 			item := reflect.New(baseType).Elem()
 			if err := scanCurrentRow(rows, item); err != nil {
-				return err
+				return postgresError(err)
 			}
 			if ptrItem {
 				p := reflect.New(baseType)
@@ -74,7 +74,7 @@ func Scan(rows scanRows, dest any) error {
 		}
 
 		if err := scanCurrentRow(rows, v); err != nil {
-			return err
+			return postgresError(err)
 		}
 		// For non-slice destinations, only the first row is consumed.
 		for rows.Next() {
@@ -82,7 +82,7 @@ func Scan(rows scanRows, dest any) error {
 		}
 		break
 	}
-	return rows.Err()
+	return databaseError(rows.Err())
 }
 
 // scanFirst scans the first row and returns ErrRecordNotFound when the query
@@ -100,18 +100,18 @@ func scanFirst(rows scanRows, dest any) error {
 	}
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return err
+			return databaseError(err)
 		}
 		return ErrRecordNotFound
 	}
 	if err := scanCurrentRow(rows, v.Elem()); err != nil {
-		return err
+		return postgresError(err)
 	}
 	for rows.Next() {
 		// SelectOne limits the query to one row, but drain defensively if callers
 		// construct a query that returns more than one.
 	}
-	return rows.Err()
+	return databaseError(rows.Err())
 }
 
 func scanCurrentRow(rows scanRows, target reflect.Value) error {
@@ -152,7 +152,7 @@ func scanCurrentRow(rows scanRows, target reflect.Value) error {
 			}
 		}
 		if err := rows.Scan(dests...); err != nil {
-			return fmt.Errorf("sdb: scan struct row: %w", err)
+			return scanRowError("struct", err)
 		}
 		for i, d := range setters {
 			if !d.IsValid() {
@@ -188,7 +188,7 @@ func scanCurrentRow(rows scanRows, target reflect.Value) error {
 			values[i] = reflect.ValueOf(p)
 		}
 		if err := rows.Scan(dests...); err != nil {
-			return fmt.Errorf("sdb: scan map row: %w", err)
+			return scanRowError("map", err)
 		}
 		for i, p := range values {
 			value := p.Elem().Interface()
@@ -211,7 +211,7 @@ func scanCurrentRow(rows scanRows, target reflect.Value) error {
 		scanType := scanTypeForColumn(columns[0].DataTypeOID, baseType)
 		d := reflect.New(reflect.PointerTo(scanType))
 		if err := rows.Scan(d.Interface()); err != nil {
-			return fmt.Errorf("sdb: scan scalar row: %w", err)
+			return scanRowError("scalar", err)
 		}
 		holder := d.Elem()
 		if holder.IsNil() {
@@ -225,6 +225,14 @@ func scanCurrentRow(rows scanRows, target reflect.Value) error {
 		}
 		return nil
 	}
+}
+
+func scanRowError(kind string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return databaseError(err)
+	}
+	return fmt.Errorf("sdb: scan %s row: %w", kind, err)
 }
 
 // scanTypeForColumn chooses a pgx-compatible intermediate type for destination fields.
