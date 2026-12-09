@@ -1,9 +1,9 @@
 package sdb
 
 import (
-	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -88,6 +88,7 @@ var (
 		},
 		"limit": {
 			selectAll: true,
+			selectOne: true,
 		},
 		"offset": {
 			selectAll: true,
@@ -239,27 +240,17 @@ func (q *query[Out]) setUpdateValues(updateValues Map, params ...ValuesParam) *q
 func (q *query[Out]) _setValues(dest map[string]string, values Map) {
 
 	for k, value := range values {
-		v := reflect.ValueOf(value)
-		switch v.Kind() {
+		switch reflect.ValueOf(value).Kind() {
 		case reflect.Chan, reflect.Func:
-		case reflect.Map, reflect.Pointer, reflect.UnsafePointer, reflect.Interface, reflect.Slice, reflect.Array:
-			if value != nil && !v.IsNil() {
-				dest[k] = ValueToPostgresValue(reflect.Indirect(v).Interface())
-			} else {
-				if !q.ignoreNullValues {
-					dest[k] = "null"
-				}
-			}
-		default:
-			s := fmt.Sprintf("%v", value)
-			if value != nil && s != "<nil>" {
-				dest[k] = ValueToPostgresValue(reflect.Indirect(v).Interface())
-			} else {
-				if !q.ignoreNullValues {
-					dest[k] = "null"
-				}
-			}
+			continue
 		}
+		if isNilValue(value) {
+			if !q.ignoreNullValues {
+				dest[k] = "null"
+			}
+			continue
+		}
+		dest[k] = ValueToPostgresValue(value)
 	}
 }
 
@@ -307,19 +298,14 @@ func (q *query[Out]) exec() (out Out, err error) {
 		return out, fmt.Errorf("sdb: database is not connected")
 	}
 
-	if q.db.log {
-		if q.db.logInFile {
-			q.db.logger.InfoFl(query)
-		} else {
-			q.db.logger.Info(query)
-		}
-	}
+	q.db.logQuery(query)
 
-	ctx := context.Background()
+	ctx, cancel := q.db.queryContext()
+	defer cancel()
 	switch q.queryType {
 	case create, update, deleteType, upsert:
 		_, err = q.db.db.Exec(ctx, query)
-		err = q.db.handleDatabaseError(err)
+		err = q.db.handleDatabaseError(timeoutError(ctx, err))
 	default:
 		var rows pgx.Rows
 		rows, err = q.db.db.Query(ctx, query)
@@ -329,9 +315,9 @@ func (q *query[Out]) exec() (out Out, err error) {
 			} else {
 				err = Scan(rows, &out)
 			}
-			err = q.db.handleScanError(err)
+			err = q.db.handleScanError(timeoutError(ctx, err))
 		} else {
-			err = q.db.handleDatabaseError(err)
+			err = q.db.handleDatabaseError(timeoutError(ctx, err))
 		}
 	}
 
@@ -394,7 +380,7 @@ func (q query[Out]) getQuery() (s string, err error) {
 					}
 
 					var counter = len(q.values)
-					for k, _ := range q.values {
+					for k := range q.values {
 						for _, field := range conflictArray {
 							if field == fmt.Sprintf(`"%s"`, k) {
 								counter--
@@ -413,7 +399,8 @@ func (q query[Out]) getQuery() (s string, err error) {
 
 				s += "SET "
 			valueLoop:
-				for k, v := range q.values {
+				for _, k := range sortedKeys(q.values) {
+					v := q.values[k]
 					if round == 1 {
 						for _, field := range conflictArray {
 							if field == fmt.Sprintf(`"%s"`, k) {
@@ -439,7 +426,8 @@ func (q query[Out]) getQuery() (s string, err error) {
 					template = "("
 					values   = "("
 				)
-				for k, v := range q.values {
+				for _, k := range sortedKeys(q.values) {
+					v := q.values[k]
 					if i != 0 {
 						template += ", "
 						values += ", "
@@ -476,7 +464,8 @@ func (q query[Out]) getQuery() (s string, err error) {
 		if (queryTypeConst["set"][q.queryType] || queryTypeConst["set1"][q.queryType]) && len(q.values) != 0 && q.optimizeUpdate {
 			keys, values := "(", "("
 			i := 0
-			for k, v := range q.values {
+			for _, k := range sortedKeys(q.values) {
+				v := q.values[k]
 				if q.exclude {
 					v = fmt.Sprintf(`EXCLUDED."%s"`, k)
 				}
@@ -515,7 +504,10 @@ func (q query[Out]) getQuery() (s string, err error) {
 			groupBy := parseGroupBy(q.groupBy)
 			if groupBy != "" {
 				s += "GROUP BY " + groupBy + " "
-				having := parseHaving(q.having)
+				having, err := parseHaving(q.having)
+				if err != nil {
+					return s, err
+				}
 				if having != "" {
 					s += "HAVING " + having + " "
 				}
@@ -553,4 +545,16 @@ func (q query[Out]) getQuery() (s string, err error) {
 		s += "RETURNING " + fields
 	}
 	return
+}
+
+// sortedKeys returns map keys in a stable order, so the same query always produces
+// the same SQL text (readable logs, comparable queries). Sorting a handful of
+// column names is negligible compared to the query itself.
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }

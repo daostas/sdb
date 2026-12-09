@@ -1,6 +1,7 @@
 package sdb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -59,7 +60,7 @@ func (sdb Sdb) handleDatabaseError(err error) error {
 
 func (sdb Sdb) handleScanError(err error) error {
 	var dbErr *DatabaseError
-	if errors.As(err, &dbErr) {
+	if errors.As(err, &dbErr) || errors.Is(err, ErrQueryTimeout) {
 		return sdb.handleDatabaseError(err)
 	}
 	if err != nil && sdb.log {
@@ -72,11 +73,37 @@ func (sdb Sdb) handleScanError(err error) error {
 	return err
 }
 
+// ErrQueryTimeout is wrapped into errors of queries that exceeded the query timeout
+// (Config.QueryTimeout / WithTimeout) or the deadline of the handle context.
+// Check with errors.Is(err, sdb.ErrQueryTimeout).
+var ErrQueryTimeout = errors.New("sdb: query timeout")
+
+const queryTimeoutMessage = "Превышено время выполнения запроса"
+
+// timeoutError marks err as a query timeout when the query context deadline has passed.
+// The driver may report it as a context error, a network timeout or a server-side
+// cancellation (57014), so the context state is the reliable source.
+func timeoutError(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, ErrQueryTimeout) {
+		return fmt.Errorf("%w: %w", ErrQueryTimeout, err)
+	}
+	return err
+}
+
 // databaseError converts errors returned by the database driver. PostgreSQL
 // details and values are not included in the message.
 func databaseError(err error) error {
 	if err == nil {
 		return nil
+	}
+	// Таймаут проверяется до уже сконвертированных ошибок: ошибка чтения строк
+	// конвертируется в Scan раньше, чем exec узнаёт, что истёк таймаут запроса
+	if errors.Is(err, ErrQueryTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		var converted *DatabaseError
+		if errors.As(err, &converted) && converted.message == queryTimeoutMessage {
+			return err
+		}
+		return &DatabaseError{message: queryTimeoutMessage, cause: err}
 	}
 	var converted *DatabaseError
 	if errors.As(err, &converted) {
@@ -87,6 +114,9 @@ func databaseError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
+		case "57014":
+			// Запрос отменён на сервере не по нашему таймауту (pg_cancel_backend, statement_timeout)
+			message = "Выполнение запроса было прервано"
 		case "23505":
 			columns := errorColumns(pgErr, true)
 			switch len(columns) {

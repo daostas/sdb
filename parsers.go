@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 
 	qp "github.com/daostas/query_parser"
 )
@@ -118,14 +119,39 @@ func parseQueryParams(sdb Sdb, table string, fields []string, params qp.QueryPar
 	return
 }
 
+// ReplaceForSqlQuery quotes str as a SQL string literal. With isArray it returns
+// str as a quoted element of an array literal (the caller quotes the whole literal).
 func ReplaceForSqlQuery(str string, isArray ...bool) string {
 	if len(isArray) != 0 && isArray[0] {
-		return fmt.Sprintf(`"%s"`, strings.ReplaceAll(str, ",", `\,`))
+		return quoteArrayElement(str)
 	}
-	str = strings.ReplaceAll(str, "'", "''")
-	str = fmt.Sprintf("'%s'", str)
-	return str
+	return quoteLiteral(str)
 }
+
+// quoteLiteral returns str as a SQL string literal: '...' with ' doubled.
+func quoteLiteral(str string) string {
+	return "'" + strings.ReplaceAll(str, "'", "''") + "'"
+}
+
+// arrayElementEscaper escapes characters that are special inside a quoted array element.
+var arrayElementEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// quoteArrayElement returns str as a double-quoted element of an array literal.
+// Commas, braces and spaces need no escaping inside quotes; only \ and " do.
+func quoteArrayElement(str string) string {
+	return `"` + arrayElementEscaper.Replace(str) + `"`
+}
+
+// Raw is an SQL fragment inserted into the query as is, without quoting.
+// Strings are always quoted, so keywords must be passed as Raw:
+//
+//	sdb.Map{"status": sdb.Default, "modified": sdb.Raw("now()")}
+//
+// Never build Raw from user input.
+type Raw string
+
+// Default inserts the column default value.
+const Default Raw = "DEFAULT"
 
 func MakeSqlWhereFromApiWhere(sdb Sdb, table string, fields []string, where interface{}) (result string, err error) {
 	switch t := where.(type) {
@@ -141,43 +167,127 @@ func MakeSqlWhereFromApiWhere(sdb Sdb, table string, fields []string, where inte
 	return
 }
 
-func ValueToPostgresValue(arg interface{}, isArray ...bool) (str string) {
-	switch t := arg.(type) {
-	case nil:
-		str = "null"
-	case string:
-		if t == "null" || t == "default" || t == "true" || t == "false" {
-			str = t
-		} else {
-			str = ReplaceForSqlQuery(t, isArray...)
-		}
+// ValueToPostgresValue converts a Go value to a SQL literal. With isArray it
+// returns the value as an element of an array literal instead.
+func ValueToPostgresValue(arg interface{}, isArray ...bool) string {
+	if len(isArray) != 0 && isArray[0] {
+		return arrayElement(arg)
 	}
 
-	if str == "" {
-		v := reflect.ValueOf(arg)
-		switch v.Kind() {
-		case reflect.Struct, reflect.Map:
-			data, _ := json.Marshal(arg)
-			str = ReplaceForSqlQuery(string(data), isArray...)
-		case reflect.Slice, reflect.Array:
-			str += "'{"
-			for i := 0; i < v.Len(); i++ {
-				if i != 0 {
-					str += ","
-				}
-				str += ValueToPostgresValue(v.Index(i).Interface(), true)
-			}
-			str += "}'"
-		default:
-			str = fmt.Sprint(v)
-		}
+	switch t := arg.(type) {
+	case nil:
+		return "null"
+	case Raw:
+		return string(t)
+	case string:
+		return quoteLiteral(t)
+	case time.Time:
+		return quoteLiteral(t.Format(time.RFC3339Nano))
+	case json.RawMessage:
+		return quoteLiteral(string(t))
+	case []byte:
+		return quoteLiteral(string(t))
 	}
-	return
+
+	v := reflect.ValueOf(arg)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return "null"
+		}
+		return ValueToPostgresValue(v.Elem().Interface())
+	case reflect.String:
+		// Named string types (type Status string) must be quoted as well
+		return ValueToPostgresValue(v.String())
+	case reflect.Struct, reflect.Map:
+		data, _ := json.Marshal(arg)
+		return quoteLiteral(string(data))
+	case reflect.Slice, reflect.Array:
+		return quoteLiteral(arrayLiteral(v))
+	default:
+		return fmt.Sprint(arg)
+	}
+}
+
+// arrayLiteral builds the text of an array literal ({...}) without the outer SQL quotes.
+func arrayLiteral(v reflect.Value) string {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i := 0; i < v.Len(); i++ {
+		if i != 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(arrayElement(v.Index(i).Interface()))
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
+// arrayElement converts a value to an element of an array literal.
+func arrayElement(arg interface{}) string {
+	switch t := arg.(type) {
+	case nil:
+		return "NULL"
+	case Raw:
+		return string(t)
+	case string:
+		return quoteArrayElement(t)
+	case time.Time:
+		return quoteArrayElement(t.Format(time.RFC3339Nano))
+	case json.RawMessage:
+		return quoteArrayElement(string(t))
+	case []byte:
+		return quoteArrayElement(string(t))
+	}
+
+	v := reflect.ValueOf(arg)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return "NULL"
+		}
+		return arrayElement(v.Elem().Interface())
+	case reflect.String:
+		return arrayElement(v.String())
+	case reflect.Struct, reflect.Map:
+		data, _ := json.Marshal(arg)
+		return quoteArrayElement(string(data))
+	case reflect.Slice, reflect.Array:
+		// Nested array (multidimensional)
+		return arrayLiteral(v)
+	default:
+		return fmt.Sprint(arg)
+	}
+}
+
+var (
+	aliasRegexp     = regexp.MustCompile(`(?i)^(.+?)\s+AS\s+(.+)$`)
+	aggregateRegexp = regexp.MustCompile(`(?i)^(SUM|AVG|MIN|MAX|COUNT)\((.+)\)$`)
+	listSplitRegexp = regexp.MustCompile(`\s*,\s*`)
+	orderRegexp     = regexp.MustCompile(`^(\w+)\s*(desc|asc|)$`)
+)
+
+// stringList converts a list of fields given as a string ("a, b"), []string
+// or []any (as decoded from JSON) to []string.
+func stringList(value interface{}) []string {
+	switch t := value.(type) {
+	case []string:
+		return t
+	case string:
+		return listSplitRegexp.Split(t, -1)
+	case []interface{}:
+		list := make([]string, 0, len(t))
+		for _, v := range t {
+			if s, ok := v.(string); ok {
+				list = append(list, s)
+			}
+		}
+		return list
+	}
+	return nil
 }
 
 func _parseFields(fields []string) (res string, resArray []string) {
-	aliasRegexp := regexp.MustCompile(`(?i)^(.+?)\s+AS\s+(.+)$`)
-	aggregateRegexp := regexp.MustCompile(`(?i)^(SUM|AVG|MIN|MAX|COUNT)\((.+)\)$`)
 
 	for i, v := range fields {
 		if i != 0 {
@@ -219,17 +329,8 @@ func quoteFieldIdentifier(identifier string) string {
 }
 
 func parseFields(fields interface{}) (res string, resArray []string) {
-	if fields != nil {
-		switch t := fields.(type) {
-		case []string:
-			res, resArray = _parseFields(t)
-		case string:
-			reg := regexp.MustCompile(`\s*,\s*`)
-			matches := reg.Split(t, -1)
-			if matches != nil {
-				res, resArray = _parseFields(matches)
-			}
-		}
+	if list := stringList(fields); len(list) != 0 {
+		res, resArray = _parseFields(list)
 	}
 
 	if fields == nil || len(resArray) == 0 {
@@ -240,25 +341,15 @@ func parseFields(fields interface{}) (res string, resArray []string) {
 }
 
 func parseDistinct(distinct interface{}) (res string) {
-	if distinct != nil {
-		switch t := distinct.(type) {
-		case []string:
-			res, _ = _parseFields(t)
-		case string:
-			reg := regexp.MustCompile(`\s*,\s*`)
-			matches := reg.Split(t, -1)
-			if matches != nil {
-				res, _ = _parseFields(matches)
-			}
-		}
+	if list := stringList(distinct); len(list) != 0 {
+		res, _ = _parseFields(list)
 	}
-
 	return
 }
 
 func parseOrders(orders interface{}) (res string) {
 	if orders != nil {
-		r := regexp.MustCompile(`^(\w+)\s*(desc|asc|)$`)
+		r := orderRegexp
 		switch t := orders.(type) {
 		case []string:
 			for i, v := range t {
@@ -316,25 +407,24 @@ func parseWhere(sdb Sdb, table string, fields []string, where interface{}, args 
 	return
 }
 
-func parseValue(value interface{}) (s string) {
+func parseValue(value interface{}) string {
+	if isNilValue(value) {
+		return "null"
+	}
+	return ValueToPostgresValue(value)
+}
+
+// isNilValue reports whether value is nil or a nil pointer, map, slice or interface.
+func isNilValue(value interface{}) bool {
+	if value == nil {
+		return true
+	}
 	v := reflect.ValueOf(value)
 	switch v.Kind() {
-	case reflect.Chan, reflect.Func:
-	case reflect.Map, reflect.Pointer, reflect.UnsafePointer, reflect.Interface, reflect.Slice, reflect.Array:
-		if value != nil && !v.IsNil() {
-			s = ValueToPostgresValue(reflect.Indirect(v).Interface())
-		} else {
-			s = "null"
-		}
-	default:
-		s = fmt.Sprintf("%v", value)
-		if value != nil && s != "<nil>" {
-			s = ValueToPostgresValue(reflect.Indirect(v).Interface())
-		} else {
-			s = "null"
-		}
+	case reflect.Map, reflect.Pointer, reflect.UnsafePointer, reflect.Interface, reflect.Slice, reflect.Chan, reflect.Func:
+		return v.IsNil()
 	}
-	return
+	return false
 }
 
 func parseLimit(limit interface{}) (i int) {
@@ -366,29 +456,24 @@ func parseOffset(offset interface{}) (i int) {
 }
 
 func parseGroupBy(groupBy interface{}) (res string) {
-	if groupBy != nil {
-		switch t := groupBy.(type) {
-		case []string:
-			res, _ = _parseFields(t)
-		case string:
-			reg := regexp.MustCompile(`\s*,\s*`)
-			matches := reg.Split(t, -1)
-			if matches != nil {
-				res, _ = _parseFields(matches)
-			}
-		}
+	if list := stringList(groupBy); len(list) != 0 {
+		res, _ = _parseFields(list)
 	}
 	return
 }
 
-func parseHaving(having interface{}, args ...interface{}) (res string) {
+// parseHaving: a string is SQL written by the developer (use NewWhere for values),
+// an object is a condition in filter format and is safe for client input (see ParseHaving).
+func parseHaving(having interface{}, args ...interface{}) (string, error) {
 	switch t := having.(type) {
+	case nil:
+		return "", nil
 	case string:
 		if len(args) != 0 {
-			res = NewWhere(t, args...)
-		} else {
-			res = t
+			return NewWhere(t, args...), nil
 		}
+		return t, nil
+	default:
+		return ParseHaving(t)
 	}
-	return
 }

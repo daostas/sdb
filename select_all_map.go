@@ -34,6 +34,10 @@ func (q SelectAllMapQuery[Out]) GroupBy(groupBy interface{}) SelectAllMapQuery[O
 	return q
 }
 
+// Having sets the HAVING condition (applied only together with GroupBy).
+// A string is inserted as SQL written by the developer (use NewWhere for values) —
+// never pass client input as a string. Client conditions must be passed as an object
+// in filter format, e.g. {"count(*)[>]": 1}, which is validated and escaped (see ParseHaving).
 func (q SelectAllMapQuery[Out]) Having(having interface{}) SelectAllMapQuery[Out] {
 	q.query.setHaving(having)
 	return q

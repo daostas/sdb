@@ -11,10 +11,14 @@ import (
 	"github.com/daostas/slogger"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const InformationSchemaColumns = "information_schema.columns"
+
+// cancelDeadlineDelay — сколько ждать ответа сервера на отмену запроса, прежде чем разорвать соединение
+const cancelDeadlineDelay = 5 * time.Second
 
 type DigitConstraints interface {
 	int | int8 | int16 | int32 | int64
@@ -32,14 +36,20 @@ type dbConn interface {
 }
 
 type Sdb struct {
-	db              dbConn
-	pool            *pgxpool.Pool
-	tx              pgx.Tx
-	txErr           error
-	logger          slogger.Logger
-	log             bool
+	db     dbConn
+	pool   *pgxpool.Pool
+	tx     pgx.Tx
+	txErr  error
+	logger slogger.Logger
+	log    bool
+	// quiet disables query text logging; errors are still logged (see Quiet).
+	quiet           bool
 	logInFile       bool
 	returnFullError bool
+	// ctx is the base context for queries (see WithContext), nil means context.Background.
+	ctx context.Context
+	// queryTimeout limits each query, 0 means no limit (see WithTimeout).
+	queryTimeout time.Duration
 }
 
 type Config struct {
@@ -58,6 +68,12 @@ type Config struct {
 	LogInFile              bool   `yaml:"log_in_file" json:"log_in_file"`
 	// ReturnFullError returns database errors without replacing their messages.
 	ReturnFullError bool `yaml:"return_full_error" json:"return_full_error"`
+	// QueryTimeout limits each query in milliseconds. 0 means no limit.
+	QueryTimeout int `yaml:"query_timeout" json:"query_timeout"`
+	// QueryExecMode selects how pgx sends queries: "exec" (default) or "cache_statement".
+	// sdb inlines values into the SQL text, so every query text is unique and the pgx
+	// prepared statement cache only adds a Parse/Describe round trip per query.
+	QueryExecMode string `yaml:"query_exec_mode" json:"query_exec_mode"`
 }
 
 func Connect(config Config, logger slogger.Logger, loggerPrefix string) (Sdb, error) {
@@ -67,6 +83,7 @@ func Connect(config Config, logger slogger.Logger, loggerPrefix string) (Sdb, er
 		log:             config.Log,
 		logInFile:       config.LogInFile,
 		returnFullError: config.ReturnFullError,
+		queryTimeout:    time.Duration(config.QueryTimeout) * time.Millisecond,
 	}
 	dsnURL := url.URL{
 		Scheme: "postgres",
@@ -90,6 +107,24 @@ func Connect(config Config, logger slogger.Logger, loggerPrefix string) (Sdb, er
 		// database/sql interpreted zero as unlimited. pgxpool requires a
 		// positive limit, so use the largest supported int32 value.
 		poolConfig.MaxConns = int32(^uint32(0) >> 1)
+	}
+	switch config.QueryExecMode {
+	case "", "exec":
+		poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	case "cache_statement":
+		poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	default:
+		return Sdb{}, fmt.Errorf("sdb: unknown query_exec_mode %q", config.QueryExecMode)
+	}
+	// При отмене контекста (таймаут запроса) серверу сразу отправляется запрос отмены:
+	// PostgreSQL прерывает запрос, а соединение остаётся рабочим и возвращается в пул.
+	// По умолчанию pgx только рвёт сокет — запрос продолжал бы выполняться на сервере.
+	// Если сервер не ответит на отмену за cancelDeadlineDelay, соединение всё же разрывается.
+	poolConfig.ConnConfig.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
+		return &pgconn.CancelRequestContextWatcherHandler{
+			Conn:          conn,
+			DeadlineDelay: cancelDeadlineDelay,
+		}
 	}
 	const effectivelyUnlimited = time.Duration(1<<63 - 1)
 	poolConfig.MaxConnLifetime = effectivelyUnlimited
@@ -149,10 +184,59 @@ func (s Sdb) Copy(log bool, logger ...slogger.Logger) (copy Sdb) {
 	return
 }
 
+// Quiet returns a copy that does not log SQL query text. Database errors are
+// still logged according to the logging configuration. Useful for service
+// queries that run on every request (session checks, audit records).
+func (s Sdb) Quiet() Sdb {
+	s.quiet = true
+	return s
+}
+
+// WithContext returns a copy whose queries run with ctx: cancelling ctx (for example,
+// when the client disconnects or the server shuts down) cancels the running query.
+// The query timeout, if any, is applied on top of ctx.
+func (s Sdb) WithContext(ctx context.Context) Sdb {
+	s.ctx = ctx
+	return s
+}
+
+// WithTimeout returns a copy with a per-query timeout that overrides the configured
+// query_timeout. 0 disables the timeout. Useful for long reports or sync jobs.
+func (s Sdb) WithTimeout(timeout time.Duration) Sdb {
+	s.queryTimeout = timeout
+	return s
+}
+
+// queryContext returns the context for one query. cancel must always be called.
+func (s Sdb) queryContext() (context.Context, context.CancelFunc) {
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.queryTimeout > 0 {
+		return context.WithTimeout(ctx, s.queryTimeout)
+	}
+	return context.WithCancel(ctx)
+}
+
+// logQuery logs the query text unless logging is disabled or the handle is quiet.
+func (s Sdb) logQuery(query string) {
+	if !s.log || s.quiet {
+		return
+	}
+	if s.logInFile {
+		s.logger.InfoFl(query)
+	} else {
+		s.logger.Info(query)
+	}
+}
+
 // Begin starts a transaction. Errors are retained on the returned Sdb and
 // can be checked with Err(); use BeginContext when explicit error handling is preferred.
 func (sdb Sdb) Begin() Sdb {
-	txDB, err := sdb.BeginContext(context.Background())
+	ctx, cancel := sdb.queryContext()
+	defer cancel()
+	txDB, err := sdb.BeginContext(ctx)
 	if err != nil {
 		txDB.txErr = err
 	}
@@ -160,6 +244,8 @@ func (sdb Sdb) Begin() Sdb {
 }
 
 // BeginContext starts a transaction and returns any startup error immediately.
+// ctx is used only for the BEGIN statement; queries in the transaction use the
+// handle context (see WithContext) and the query timeout.
 func (sdb Sdb) BeginContext(ctx context.Context) (Sdb, error) {
 	if sdb.txErr != nil {
 		return sdb, sdb.txErr
@@ -174,7 +260,7 @@ func (sdb Sdb) BeginContext(ctx context.Context) (Sdb, error) {
 		Begin(context.Context) (pgx.Tx, error)
 	}).Begin(ctx)
 	if err != nil {
-		return sdb, sdb.handleDatabaseError(err)
+		return sdb, sdb.handleDatabaseError(timeoutError(ctx, err))
 	}
 	sdb.db = tx
 	sdb.tx = tx
@@ -186,6 +272,7 @@ func (sdb Sdb) Rollback() Sdb {
 		sdb.txErr = fmt.Errorf("sdb: rollback called outside a transaction")
 		return sdb
 	}
+	// Rollback must run even if the request context is already cancelled
 	if err := sdb.tx.Rollback(context.Background()); err != nil {
 		sdb.txErr = sdb.handleDatabaseError(err)
 	}
@@ -201,8 +288,10 @@ func (sdb Sdb) Commit() Sdb {
 		sdb.txErr = fmt.Errorf("sdb: commit called outside a transaction")
 		return sdb
 	}
-	if err := sdb.tx.Commit(context.Background()); err != nil {
-		sdb.txErr = sdb.handleDatabaseError(err)
+	ctx, cancel := sdb.queryContext()
+	defer cancel()
+	if err := sdb.tx.Commit(ctx); err != nil {
+		sdb.txErr = sdb.handleDatabaseError(timeoutError(ctx, err))
 	}
 	sdb.tx = nil
 	if sdb.pool != nil {
@@ -226,23 +315,19 @@ func CallRoutine(sdb Sdb, funcName string, args ...any) (m map[string]interface{
 	}
 	query += ")"
 
-	if sdb.log {
-		if sdb.logInFile {
-			sdb.logger.InfoFl(query)
-		} else {
-			sdb.logger.Info(query)
-		}
-	}
+	sdb.logQuery(query)
 	if sdb.txErr != nil {
 		return nil, sdb.txErr
 	}
 	if sdb.db == nil {
 		return nil, fmt.Errorf("sdb: database is not connected")
 	}
-	rows, err := sdb.db.Query(context.Background(), query)
+	ctx, cancel := sdb.queryContext()
+	defer cancel()
+	rows, err := sdb.db.Query(ctx, query)
 	if err != nil {
-		return nil, sdb.handleDatabaseError(err)
+		return nil, sdb.handleDatabaseError(timeoutError(ctx, err))
 	}
-	err = sdb.handleScanError(Scan(rows, &m))
+	err = sdb.handleScanError(timeoutError(ctx, Scan(rows, &m)))
 	return
 }

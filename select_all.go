@@ -39,6 +39,20 @@ func (q SelectAllQuery[Out]) Offset(offset interface{}) SelectAllQuery[Out] {
 	return q
 }
 
+func (q SelectAllQuery[Out]) GroupBy(groupBy interface{}) SelectAllQuery[Out] {
+	q.query.setGroupBy(groupBy)
+	return q
+}
+
+// Having sets the HAVING condition (applied only together with GroupBy).
+// A string is inserted as SQL written by the developer (use NewWhere for values) —
+// never pass client input as a string. Client conditions must be passed as an object
+// in filter format, e.g. {"count(*)[>]": 1}, which is validated and escaped (see ParseHaving).
+func (q SelectAllQuery[Out]) Having(having interface{}) SelectAllQuery[Out] {
+	q.query.setHaving(having)
+	return q
+}
+
 func (q SelectAllQuery[Out]) Exec() (out Out, err error) {
 	out, err = q.query.exec()
 	return

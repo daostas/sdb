@@ -1,7 +1,6 @@
 package sdb
 
 import (
-	"context"
 	"fmt"
 	"strings"
 )
@@ -24,15 +23,15 @@ func ColumnsByTable(sdb Sdb, table string) (res []string, err error) {
 	schema := table[:dotIndex]
 	table = table[dotIndex+1:]
 
-	query := fmt.Sprintf("SELECT column_name FROM %s WHERE table_schema='%s' and table_name='%s'", InformationSchemaColumns, schema, table)
-	if sdb.log {
-		sdb.logger.Info(query)
-	}
+	query := fmt.Sprintf("SELECT column_name FROM %s WHERE table_schema=%s and table_name=%s", InformationSchemaColumns, quoteLiteral(schema), quoteLiteral(table))
+	sdb.logQuery(query)
 
-	rows, queryErr := sdb.db.Query(context.Background(), query)
+	ctx, cancel := sdb.queryContext()
+	defer cancel()
+	rows, queryErr := sdb.db.Query(ctx, query)
 	if queryErr != nil {
-		return nil, sdb.handleDatabaseError(queryErr)
+		return nil, sdb.handleDatabaseError(timeoutError(ctx, queryErr))
 	}
-	err = sdb.handleScanError(Scan(rows, &res))
+	err = sdb.handleScanError(timeoutError(ctx, Scan(rows, &res)))
 	return
 }
