@@ -35,3 +35,19 @@ func TestParseFieldsWithQuotedAlias(t *testing.T) {
 		t.Fatalf("parseFields() = %q, want %q", fields, want)
 	}
 }
+
+func TestParseFieldsCountDistinct(t *testing.T) {
+	fields, _ := parseFields([]string{"building_id", "count(distinct id) as total"})
+
+	if want := `"building_id", COUNT(DISTINCT "id") AS "total"`; fields != want {
+		t.Fatalf("parseFields() = %q, want %q", fields, want)
+	}
+}
+
+func TestParseFieldsCountDistinctEscapesField(t *testing.T) {
+	fields, _ := parseFields([]string{`count(DISTINCT id"); drop table x; --)`})
+
+	if want := `COUNT(DISTINCT "id""); drop table x; --")`; fields != want {
+		t.Fatalf("parseFields() = %q, want %q", fields, want)
+	}
+}

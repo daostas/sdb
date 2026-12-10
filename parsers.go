@@ -263,8 +263,10 @@ func arrayElement(arg interface{}) string {
 var (
 	aliasRegexp     = regexp.MustCompile(`(?i)^(.+?)\s+AS\s+(.+)$`)
 	aggregateRegexp = regexp.MustCompile(`(?i)^(SUM|AVG|MIN|MAX|COUNT)\((.+)\)$`)
-	listSplitRegexp = regexp.MustCompile(`\s*,\s*`)
-	orderRegexp     = regexp.MustCompile(`^(\w+)\s*(desc|asc|)$`)
+	// Аргумент агрегата с DISTINCT: count(distinct id) — подсчёт уникальных значений
+	distinctArgRegexp = regexp.MustCompile(`(?i)^DISTINCT\s+(.+)$`)
+	listSplitRegexp   = regexp.MustCompile(`\s*,\s*`)
+	orderRegexp       = regexp.MustCompile(`^(\w+)\s*(desc|asc|)$`)
 )
 
 // stringList converts a list of fields given as a string ("a, b"), []string
@@ -303,10 +305,16 @@ func _parseFields(fields []string) (res string, resArray []string) {
 
 		if match := aggregateRegexp.FindStringSubmatch(v); match != nil {
 			argument := strings.TrimSpace(match[2])
+			// count(distinct id): ключевое слово выносим, поле экранируем как обычно
+			distinct := ""
+			if m := distinctArgRegexp.FindStringSubmatch(argument); m != nil {
+				distinct = "DISTINCT "
+				argument = strings.TrimSpace(m[1])
+			}
 			if argument != "*" {
 				argument = quoteFieldIdentifier(argument)
 			}
-			v = fmt.Sprintf("%s(%s)", strings.ToUpper(match[1]), argument)
+			v = fmt.Sprintf("%s(%s%s)", strings.ToUpper(match[1]), distinct, argument)
 		} else {
 			v = quoteFieldIdentifier(v)
 		}
