@@ -4,9 +4,17 @@ type SelectAllMapQuery[Out any] struct {
 	query query[Out]
 }
 
-func SelectAllMap[Model any](db Sdb, model Model) (q SelectAllMapQuery[[]map[string]interface{}]) {
+// SelectAllMap starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) SelectAllMap[Model any](model Model) (q SelectAllMapQuery[[]map[string]interface{}]) {
 	q.query.setQuery(db, model, selectAll)
 	return
+}
+
+// SelectAllMap is the function form of Sdb.SelectAllMap.
+//
+// Deprecated: use db.SelectAllMap(model).
+func SelectAllMap[Model any](db Sdb, model Model) (q SelectAllMapQuery[[]map[string]interface{}]) {
+	return db.SelectAllMap(model)
 }
 
 func (q SelectAllMapQuery[Out]) Distinct(distinct interface{}) SelectAllMapQuery[Out] {

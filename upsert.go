@@ -4,9 +4,17 @@ type UpsertQuery[Out any] struct {
 	query query[Out]
 }
 
-func Upsert[Model ModelTable](db Sdb, model Model) (q UpsertQuery[[]*Model]) {
+// Upsert starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) Upsert[Model ModelTable](model Model) (q UpsertQuery[[]*Model]) {
 	q.query.setQuery(db, model, upsert)
 	return
+}
+
+// Upsert is the function form of Sdb.Upsert.
+//
+// Deprecated: use db.Upsert(model).
+func Upsert[Model ModelTable](db Sdb, model Model) (q UpsertQuery[[]*Model]) {
+	return db.Upsert(model)
 }
 
 func (q UpsertQuery[Out]) Values(values Map, params ...ValuesParam) UpsertQuery[Out] {

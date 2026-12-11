@@ -4,9 +4,17 @@ type SelectAllQuery[Out any] struct {
 	query query[Out]
 }
 
-func SelectAll[Model ModelTable](db Sdb, model Model) (q SelectAllQuery[[]*Model]) {
+// SelectAll starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) SelectAll[Model ModelTable](model Model) (q SelectAllQuery[[]*Model]) {
 	q.query.setQuery(db, model, selectAll)
 	return
+}
+
+// SelectAll is the function form of Sdb.SelectAll.
+//
+// Deprecated: use db.SelectAll(model).
+func SelectAll[Model ModelTable](db Sdb, model Model) (q SelectAllQuery[[]*Model]) {
+	return db.SelectAll(model)
 }
 
 func (q SelectAllQuery[Out]) Distinct(distinct interface{}) SelectAllQuery[Out] {

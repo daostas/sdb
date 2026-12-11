@@ -5,11 +5,20 @@ import (
 	"strings"
 )
 
-func Columns[Model ModelTable](sdb Sdb, model Model) (res []string, err error) {
-	return ColumnsByTable(sdb, model.Table())
+// Columns returns the column names of the model's table.
+func (sdb Sdb) Columns[Model ModelTable](model Model) (res []string, err error) {
+	return sdb.ColumnsByTable(model.Table())
 }
 
-func ColumnsByTable(sdb Sdb, table string) (res []string, err error) {
+// Columns is the function form of Sdb.Columns.
+//
+// Deprecated: use db.Columns(model).
+func Columns[Model ModelTable](sdb Sdb, model Model) (res []string, err error) {
+	return sdb.Columns(model)
+}
+
+// ColumnsByTable returns the column names of the table ("schema.table" or "table").
+func (sdb Sdb) ColumnsByTable(table string) (res []string, err error) {
 	if sdb.txErr != nil {
 		return nil, sdb.txErr
 	}
@@ -34,4 +43,11 @@ func ColumnsByTable(sdb Sdb, table string) (res []string, err error) {
 	}
 	err = sdb.handleScanError(timeoutError(ctx, Scan(rows, &res)))
 	return
+}
+
+// ColumnsByTable is the function form of Sdb.ColumnsByTable.
+//
+// Deprecated: use db.ColumnsByTable(table).
+func ColumnsByTable(sdb Sdb, table string) (res []string, err error) {
+	return sdb.ColumnsByTable(table)
 }

@@ -4,9 +4,17 @@ type UpsertSelectAllMapQuery[Out any] struct {
 	query query[Out]
 }
 
-func UpsertSelectAllMap[Model ModelTable](db Sdb, model Model) (q UpsertSelectAllMapQuery[[]map[string]interface{}]) {
+// UpsertSelectAllMap starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) UpsertSelectAllMap[Model ModelTable](model Model) (q UpsertSelectAllMapQuery[[]map[string]interface{}]) {
 	q.query.setQuery(db, model, upsertSelectAll)
 	return
+}
+
+// UpsertSelectAllMap is the function form of Sdb.UpsertSelectAllMap.
+//
+// Deprecated: use db.UpsertSelectAllMap(model).
+func UpsertSelectAllMap[Model ModelTable](db Sdb, model Model) (q UpsertSelectAllMapQuery[[]map[string]interface{}]) {
+	return db.UpsertSelectAllMap(model)
 }
 
 func (q UpsertSelectAllMapQuery[Out]) Fields(fields interface{}) UpsertSelectAllMapQuery[Out] {

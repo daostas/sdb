@@ -4,9 +4,17 @@ type CreateSelectQuery[Out any] struct {
 	query query[Out]
 }
 
-func CreateSelect[Model ModelTable](db Sdb, model Model) (q CreateSelectQuery[Model]) {
+// CreateSelect starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) CreateSelect[Model ModelTable](model Model) (q CreateSelectQuery[Model]) {
 	q.query.setQuery(db, model, createSelect)
 	return
+}
+
+// CreateSelect is the function form of Sdb.CreateSelect.
+//
+// Deprecated: use db.CreateSelect(model).
+func CreateSelect[Model ModelTable](db Sdb, model Model) (q CreateSelectQuery[Model]) {
+	return db.CreateSelect(model)
 }
 
 func (q CreateSelectQuery[Out]) Fields(fields interface{}) CreateSelectQuery[Out] {

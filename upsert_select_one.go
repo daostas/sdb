@@ -4,9 +4,17 @@ type UpsertSelectOneQuery[Out any] struct {
 	query query[Out]
 }
 
-func UpsertSelectOne[Model ModelTable](db Sdb, model Model) (q UpsertSelectOneQuery[Model]) {
+// UpsertSelectOne starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) UpsertSelectOne[Model ModelTable](model Model) (q UpsertSelectOneQuery[Model]) {
 	q.query.setQuery(db, model, upsertSelectOne)
 	return
+}
+
+// UpsertSelectOne is the function form of Sdb.UpsertSelectOne.
+//
+// Deprecated: use db.UpsertSelectOne(model).
+func UpsertSelectOne[Model ModelTable](db Sdb, model Model) (q UpsertSelectOneQuery[Model]) {
+	return db.UpsertSelectOne(model)
 }
 
 func (q UpsertSelectOneQuery[Out]) Fields(fields interface{}) UpsertSelectOneQuery[Out] {

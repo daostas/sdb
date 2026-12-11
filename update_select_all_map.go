@@ -4,9 +4,17 @@ type UpdateSelectAllMapQuery[Out any] struct {
 	query query[Out]
 }
 
-func UpdateSelectAllMap[Model any](db Sdb, model Model) (q UpdateSelectAllMapQuery[[]map[string]interface{}]) {
+// UpdateSelectAllMap starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) UpdateSelectAllMap[Model any](model Model) (q UpdateSelectAllMapQuery[[]map[string]interface{}]) {
 	q.query.setQuery(db, model, updateSelectAll)
 	return
+}
+
+// UpdateSelectAllMap is the function form of Sdb.UpdateSelectAllMap.
+//
+// Deprecated: use db.UpdateSelectAllMap(model).
+func UpdateSelectAllMap[Model any](db Sdb, model Model) (q UpdateSelectAllMapQuery[[]map[string]interface{}]) {
+	return db.UpdateSelectAllMap(model)
 }
 
 func (q UpdateSelectAllMapQuery[Out]) Fields(fields interface{}) UpdateSelectAllMapQuery[Out] {

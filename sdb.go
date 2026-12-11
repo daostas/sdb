@@ -305,7 +305,8 @@ func (sdb Sdb) Err() error {
 	return sdb.txErr
 }
 
-func CallRoutine(sdb Sdb, funcName string, args ...any) (m map[string]interface{}, err error) {
+// CallRoutine calls the database routine as SELECT * FROM funcName(args...).
+func (sdb Sdb) CallRoutine(funcName string, args ...any) (m map[string]interface{}, err error) {
 	query := fmt.Sprintf("SELECT * FROM %s(", funcName)
 	for i, arg := range args {
 		query += ValueToPostgresValue(arg)
@@ -330,4 +331,11 @@ func CallRoutine(sdb Sdb, funcName string, args ...any) (m map[string]interface{
 	}
 	err = sdb.handleScanError(timeoutError(ctx, Scan(rows, &m)))
 	return
+}
+
+// CallRoutine is the function form of Sdb.CallRoutine.
+//
+// Deprecated: use db.CallRoutine(funcName, args...).
+func CallRoutine(sdb Sdb, funcName string, args ...any) (m map[string]interface{}, err error) {
+	return sdb.CallRoutine(funcName, args...)
 }

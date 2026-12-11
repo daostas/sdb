@@ -4,9 +4,17 @@ type UpdateSelectAllQuery[Out any] struct {
 	query query[Out]
 }
 
-func UpdateSelectAll[Model ModelTable](db Sdb, model Model) (q UpdateSelectAllQuery[[]*Model]) {
+// UpdateSelectAll starts a query on this connection (or on the transaction, if db was returned by Begin).
+func (db Sdb) UpdateSelectAll[Model ModelTable](model Model) (q UpdateSelectAllQuery[[]*Model]) {
 	q.query.setQuery(db, model, updateSelectAll)
 	return
+}
+
+// UpdateSelectAll is the function form of Sdb.UpdateSelectAll.
+//
+// Deprecated: use db.UpdateSelectAll(model).
+func UpdateSelectAll[Model ModelTable](db Sdb, model Model) (q UpdateSelectAllQuery[[]*Model]) {
+	return db.UpdateSelectAll(model)
 }
 
 func (q UpdateSelectAllQuery[Out]) Fields(fields interface{}) UpdateSelectAllQuery[Out] {

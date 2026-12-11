@@ -153,7 +153,8 @@ type Raw string
 // Default inserts the column default value.
 const Default Raw = "DEFAULT"
 
-func MakeSqlWhereFromApiWhere(sdb Sdb, table string, fields []string, where interface{}) (result string, err error) {
+// MakeSqlWhereFromApiWhere builds a WHERE condition from API query parameters.
+func (sdb Sdb) MakeSqlWhereFromApiWhere(table string, fields []string, where interface{}) (result string, err error) {
 	switch t := where.(type) {
 	case qp.QueryParams:
 		return parseQueryParams(sdb, table, fields, t)
@@ -165,6 +166,13 @@ func MakeSqlWhereFromApiWhere(sdb Sdb, table string, fields []string, where inte
 		return parseQueryParam(sdb, table, fields, *t)
 	}
 	return
+}
+
+// MakeSqlWhereFromApiWhere is the function form of Sdb.MakeSqlWhereFromApiWhere.
+//
+// Deprecated: use db.MakeSqlWhereFromApiWhere(table, fields, where).
+func MakeSqlWhereFromApiWhere(sdb Sdb, table string, fields []string, where interface{}) (result string, err error) {
+	return sdb.MakeSqlWhereFromApiWhere(table, fields, where)
 }
 
 // ValueToPostgresValue converts a Go value to a SQL literal. With isArray it
